@@ -301,6 +301,28 @@ object IslandCallManager {
         return false
     }
 
+    fun openInCallScreen(context: Context) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                tm?.showInCallScreen(false)
+                return
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Telecom showInCallScreen failed: ${e.message}")
+        }
+        try {
+            answerIntent?.send()
+        } catch (e: Exception) {
+            val dialerIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.dialer")
+                ?: context.packageManager.getLaunchIntentForPackage("com.android.dialer")
+            dialerIntent?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (dialerIntent != null) {
+                context.startActivity(dialerIntent)
+            }
+        }
+    }
+
     fun getDurationString(): String {
         if (callStartTime <= 0L || currentState != CallState.ACTIVE) return "00:00"
         val elapsedSec = (SystemClock.elapsedRealtime() - callStartTime) / 1000

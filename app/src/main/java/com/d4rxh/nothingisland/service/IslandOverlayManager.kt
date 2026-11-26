@@ -776,7 +776,7 @@ object IslandOverlayManager {
 
         // Apple Dynamic Island: Single tap on compact capsule OPENS active application!
         islandRoot?.onIslandTap = {
-            if (prefs.hapticsEnabled) NothingHapticHelper.vibrateTick(context)
+            if (prefs.hapticsEnabled) NothingHapticHelper.vibratePop(context)
             handleIslandTap()
         }
 
