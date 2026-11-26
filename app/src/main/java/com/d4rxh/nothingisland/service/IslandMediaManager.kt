@@ -15,6 +15,8 @@ object IslandMediaManager {
         activeController = controller
     }
 
+    fun getActiveController(): MediaController? = activeController
+
     fun hasActiveMedia(): Boolean = activeController != null
 
     fun isPlaying(): Boolean {

@@ -30,6 +30,8 @@ class IslandRootLayout @JvmOverloads constructor(
     var onIslandScreenshotHide: (() -> Unit)? = null
     var onOrientationChanged: (() -> Unit)? = null
     var onOutsideTouch: (() -> Unit)? = null
+    var onIslandPressDown: (() -> Unit)? = null
+    var onIslandPressUp: (() -> Unit)? = null
 
     private var downTime = 0L
     private var downX = 0f
@@ -42,6 +44,7 @@ class IslandRootLayout @JvmOverloads constructor(
     private val longPressRunnable = Runnable {
         if (isTracking && !isExpandedState) {
             hasLongPressed = true
+            onIslandPressUp?.invoke()
             onIslandLongPress?.invoke()
         }
     }
@@ -63,7 +66,8 @@ class IslandRootLayout @JvmOverloads constructor(
 
                 mainHandler.removeCallbacks(longPressRunnable)
                 if (!isExpandedState) {
-                    mainHandler.postDelayed(longPressRunnable, 500)
+                    onIslandPressDown?.invoke()
+                    mainHandler.postDelayed(longPressRunnable, 350)
                 }
 
                 // When compact, intercept immediately so child spacers/icons don't swallow taps
@@ -93,7 +97,8 @@ class IslandRootLayout @JvmOverloads constructor(
                 hasLongPressed = false
                 mainHandler.removeCallbacks(longPressRunnable)
                 if (!isExpandedState) {
-                    mainHandler.postDelayed(longPressRunnable, 500)
+                    onIslandPressDown?.invoke()
+                    mainHandler.postDelayed(longPressRunnable, 350)
                 }
                 return true
             }
@@ -107,6 +112,7 @@ class IslandRootLayout @JvmOverloads constructor(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 mainHandler.removeCallbacks(longPressRunnable)
+                onIslandPressUp?.invoke()
                 if (isTracking) {
                     isTracking = false
                     if (hasLongPressed) {
@@ -118,11 +124,18 @@ class IslandRootLayout @JvmOverloads constructor(
                     val dy = abs(event.rawY - downY)
                     val density = resources.displayMetrics.density
 
-                    // Vertical swipe up: quick hide for screenshot capture
+                    // Vertical swipe up gesture:
                     val dySwipe = downY - event.rawY
-                    if (dySwipe > 30 * density && dx < 45 * density && !isExpandedState) {
-                        onIslandScreenshotHide?.invoke()
-                        return true
+                    if (dySwipe > 25 * density && dx < 60 * density) {
+                        if (isExpandedState) {
+                            // Apple Dynamic Island: Swipe UP collapses the expanded island
+                            onIslandCollapse?.invoke()
+                            return true
+                        } else {
+                            // Compact state: Swipe UP hides island momentarily for clean screenshot
+                            onIslandScreenshotHide?.invoke()
+                            return true
+                        }
                     }
 
                     // Horizontal swipe: switch between active events if multiple, or dismiss

@@ -22,7 +22,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.transition.ChangeBounds
+import android.transition.Fade
 import android.transition.TransitionManager
+import android.transition.TransitionSet
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -31,6 +33,8 @@ import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -453,7 +457,7 @@ object IslandOverlayManager {
                 if (currentState == State.CALL_COMPACT) {
                     compactRightText?.text = durationStr
                 } else if (currentState == State.EXPANDED && IslandCallManager.currentState == IslandCallManager.CallState.ACTIVE) {
-                    expandedArtistText?.text = "Active Call • $durationStr"
+                    expandedArtistText?.text = "Active Call . $durationStr"
                 }
             }
         }
@@ -685,12 +689,13 @@ object IslandOverlayManager {
             val prefs = IslandPreferences(context)
             val capsule = islandCapsule ?: return
 
-            val radiusPx = dpToPx(context, prefs.cornerRadius).toFloat()
+            val radiusDp = if (currentState == State.EXPANDED) 28 else prefs.cornerRadius
+            val radiusPx = dpToPx(context, radiusDp).toFloat()
             val bgDrawable = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 setColor(Color.BLACK)
                 setStroke(dpToPx(context, 1.2f), Color.parseColor("#333333"))
-                if (prefs.attachToTop) {
+                if (prefs.attachToTop && currentState != State.EXPANDED) {
                     cornerRadii = floatArrayOf(
                         0f, 0f,
                         0f, 0f,
@@ -704,14 +709,14 @@ object IslandOverlayManager {
             capsule.background = bgDrawable
 
             // Eliminate upward elevation shadow when flush-attached against the top bezel
-            if (prefs.attachToTop) {
+            if (prefs.attachToTop && currentState != State.EXPANDED) {
                 capsule.elevation = 0f
             } else {
                 capsule.elevation = dpToPx(context, 8).toFloat()
             }
 
-            val extraHeight = if (prefs.attachToTop) dpToPx(context, 7) else 0
-            val topPadding = if (prefs.attachToTop) dpToPx(context, 4) else 0
+            val extraHeight = if (prefs.attachToTop && currentState != State.EXPANDED) dpToPx(context, 7) else 0
+            val topPadding = if (prefs.attachToTop && currentState != State.EXPANDED) dpToPx(context, 4) else 0
 
             compactContainer?.setPadding(
                 dpToPx(context, 10),
@@ -724,9 +729,14 @@ object IslandOverlayManager {
                 height = dpToPx(context, prefs.islandHeight) + extraHeight
             }
 
-            // Normal idle width - sleek, strictly matches user preference
+            // Normal compact width - sleek, matches user preference or idle cutout
             if (currentState != State.EXPANDED) {
-                capsule.minimumWidth = dpToPx(context, prefs.islandWidth)
+                val minW = if (currentState == State.IDLE) {
+                    dpToPx(context, prefs.cutoutSize + 16)
+                } else {
+                    dpToPx(context, prefs.islandWidth)
+                }
+                capsule.minimumWidth = minW
             }
 
             centerCutoutSpacer?.layoutParams = centerCutoutSpacer?.layoutParams?.apply {
@@ -741,10 +751,32 @@ object IslandOverlayManager {
     private fun setupInteractions(context: Context) {
         val prefs = IslandPreferences(context)
 
-        // IslandRootLayout claims top status-bar touches via requestDisallowInterceptTouchEvent
-        // so the system Notification Shade pull-down gesture CANNOT steal taps on the island!
+        // Apple Dynamic Island tactile press down/up squish effect
+        islandRoot?.onIslandPressDown = {
+            if (currentState != State.EXPANDED) {
+                islandCapsule?.animate()
+                    ?.scaleX(0.95f)
+                    ?.scaleY(0.95f)
+                    ?.setDuration(120)
+                    ?.setInterpolator(DecelerateInterpolator())
+                    ?.start()
+            }
+        }
+
+        islandRoot?.onIslandPressUp = {
+            if (currentState != State.EXPANDED) {
+                islandCapsule?.animate()
+                    ?.scaleX(1.0f)
+                    ?.scaleY(1.0f)
+                    ?.setDuration(180)
+                    ?.setInterpolator(OvershootInterpolator(1.2f))
+                    ?.start()
+            }
+        }
+
+        // Apple Dynamic Island: Single tap on compact capsule OPENS active application!
         islandRoot?.onIslandTap = {
-            if (prefs.hapticsEnabled) NothingHapticHelper.vibratePop(context)
+            if (prefs.hapticsEnabled) NothingHapticHelper.vibrateTick(context)
             handleIslandTap()
         }
 
@@ -765,21 +797,13 @@ object IslandOverlayManager {
             temporarilyHideIsland(6000)
         }
 
-        // Long Press on island (dynamicSpot parity: toggle playback or open active app)
+        // Apple Dynamic Island: Long press (Hold) fluidly EXPANDS the island card!
         islandRoot?.onIslandLongPress = {
             if (prefs.hapticsEnabled) NothingHapticHelper.vibratePop(context)
-            if (prefs.longPressAction == IslandPreferences.LONG_PRESS_EXPAND) {
-                expandIsland()
-            } else {
-                if (isMusicPlaying) {
-                    IslandMediaManager.togglePlayPause()
-                } else {
-                    handleExpandedCardClick(context)
-                }
-            }
+            expandIsland()
         }
 
-        // Outside touch to collapse card immediately (dynamicSpot parity)
+        // Outside touch to collapse card immediately (Apple Dynamic Island parity)
         islandRoot?.onOutsideTouch = {
             if (prefs.touchOutsideToCollapse && currentState == State.EXPANDED) {
                 if (prefs.hapticsEnabled) overlayView?.let { v -> NothingHapticHelper.vibrateTick(v) }
@@ -1221,6 +1245,17 @@ object IslandOverlayManager {
     }
 
     private fun openSourcePlayerApp(context: Context) {
+        val controller = IslandMediaManager.getActiveController()
+        if (controller?.sessionActivity != null) {
+            try {
+                controller.sessionActivity?.send()
+                collapseIsland()
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to launch sessionActivity: ${e.message}")
+            }
+        }
+
         if (currentPackageName.isNotEmpty()) {
             try {
                 val launchIntent = context.packageManager.getLaunchIntentForPackage(currentPackageName)
@@ -1228,11 +1263,13 @@ object IslandOverlayManager {
                 if (launchIntent != null) {
                     context.startActivity(launchIntent)
                     collapseIsland()
+                    return
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Error opening player app: ${e.message}")
             }
         }
+        collapseIsland()
     }
 
     private fun handleIslandTap() {
@@ -1240,40 +1277,93 @@ object IslandOverlayManager {
         val prefs = IslandPreferences(context)
         if (prefs.hapticsEnabled) overlayView?.let { NothingHapticHelper.vibrateTick(it) }
 
-        // If voice recorder is running, single tap immediately opens recorder
+        // 1. If currently in expanded state, tapping collapses back to compact pill
+        if (currentState == State.EXPANDED) {
+            collapseIsland()
+            return
+        }
+
+        // Apple Dynamic Island: Single tap on compact capsule OPENS the active application!
+        // 2. Notification active -> Open notifying app
+        if (hasActiveNotification) {
+            handleNotificationLaunch(context)
+            return
+        }
+
+        // 3. Voice Recorder active -> Open recorder
         if (currentState == State.RECORDER_COMPACT && isRecordingActive) {
             if (recorderIntent != null) {
                 try {
                     recorderIntent?.send()
                     return
                 } catch (e: Exception) {
-                    // fallthrough to expand
+                    Log.w(TAG, "Recorder launch failed: ${e.message}")
                 }
             }
         }
 
-        // If external clock / timer is running, single tap opens clock
-        if (currentState == State.TIMER_COMPACT && isExternalClockActive) {
+        // 4. Timer / Stopwatch active -> Open clock app
+        if ((currentState == State.TIMER_COMPACT || IslandTimerManager.currentMode != IslandTimerManager.Mode.NONE) && isExternalClockActive) {
             if (externalClockIntent != null) {
                 try {
                     externalClockIntent?.send()
                     return
                 } catch (e: Exception) {
-                    // fallthrough to expand
+                    Log.w(TAG, "Clock launch failed: ${e.message}")
                 }
             }
         }
 
-        // If a notification is active, clicking the island capsule OPENS the notifying app immediately!
-        if (hasActiveNotification) {
-            handleNotificationLaunch(context)
+        // 5. Navigation active -> Open Maps
+        if (NavigationManager.isNavigating) {
+            try {
+                NavigationManager.launchIntent?.send()
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Navigation launch failed: ${e.message}")
+            }
+        }
+
+        // 6. In-Call active -> Bring Call to front
+        if (IslandCallManager.currentState != IslandCallManager.CallState.NONE) {
+            IslandCallManager.openInCallScreen(context)
             return
         }
 
-        if (currentState == State.EXPANDED) {
-            collapseIsland()
-        } else {
-            expandIsland()
+        // 7. Music active -> Open source Music player (Spotify, YouTube Music, etc.)
+        if (isMusicPlaying || currentTrackTitle.isNotEmpty() || currentState == State.MUSIC_COMPACT || currentState == State.MUSIC_PAUSED_COMPACT) {
+            openSourcePlayerApp(context)
+            return
+        }
+
+        // 8. Device Event -> Open Bluetooth settings
+        if (currentState == State.DEVICE_EVENT_COMPACT) {
+            try {
+                val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                return
+            } catch (e: Exception) {
+                // fall through
+            }
+        }
+
+        // 9. Idle -> Open Nothing Island Main Settings Activity or playful bounce
+        try {
+            val mainIntent = Intent(context, com.d4rxh.nothingisland.MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            context.startActivity(mainIntent)
+        } catch (e: Exception) {
+            islandCapsule?.animate()
+                ?.scaleX(1.08f)
+                ?.scaleY(1.08f)
+                ?.setDuration(120)
+                ?.withEndAction {
+                    islandCapsule?.animate()?.scaleX(1.0f)?.scaleY(1.0f)?.setDuration(140)?.start()
+                }
+                ?.start()
         }
     }
 
@@ -1574,10 +1664,10 @@ object IslandOverlayManager {
                     expandedAppIcon?.setImageResource(R.drawable.ic_bolt)
                     expandedArtwork?.setImageResource(R.drawable.ic_bolt)
                     expandedArtwork?.visibility = View.VISIBLE
-                    expandedSourceAppText?.text = "FAST CHARGING • GLYPH"
+                    expandedSourceAppText?.text = "FAST CHARGING . GLYPH"
                     expandedTitleText?.text = "BATTERY CHARGING"
-                    expandedArtistText?.text = "$batteryPercent% • Connected to Power"
-                    expandedNotificationBody?.text = "$batteryPercent% • Connected to Power"
+                    expandedArtistText?.text = "$batteryPercent% . Connected to Power"
+                    expandedNotificationBody?.text = "$batteryPercent% . Connected to Power"
 
                     if (currentState == State.CHARGING_COMPACT) {
                         compactRightText?.text = "$batteryPercent%"
@@ -1666,7 +1756,7 @@ object IslandOverlayManager {
         compactLeftIcon?.visibility = View.VISIBLE
         compactLeftText?.visibility = View.GONE
         centerCutoutSpacer?.visibility = View.VISIBLE
-        compactRightText?.text = if (subtitle.isNotEmpty()) "$title • $subtitle" else title
+        compactRightText?.text = if (subtitle.isNotEmpty()) "$title . $subtitle" else title
         compactRightText?.visibility = View.VISIBLE
         compactEqualizer?.visibility = View.GONE
 
@@ -1817,7 +1907,7 @@ object IslandOverlayManager {
                 }
 
                 val notifSource = appName.ifEmpty { "NOTIFICATION" }.uppercase()
-                expandedSourceAppText?.text = "$notifSource • NOTIFICATION"
+                expandedSourceAppText?.text = "$notifSource . NOTIFICATION"
                 expandedTitleText?.text = title.ifEmpty { appName }
                 expandedArtistText?.text = "Tap to open ${appName.ifEmpty { "App" }}"
                 mediaControlsRow?.visibility = View.GONE
@@ -1939,7 +2029,7 @@ object IslandOverlayManager {
         }
 
         val cricketSource = currentCricketAppName.ifEmpty { "CRICKET" }.uppercase()
-        expandedSourceAppText?.text = "$cricketSource • LIVE MATCH"
+        expandedSourceAppText?.text = "$cricketSource . LIVE MATCH"
         expandedTitleText?.text = currentCricketMatch
         expandedArtistText?.text = currentCricketScore
         mediaControlsRow?.visibility = View.GONE
@@ -2016,6 +2106,8 @@ object IslandOverlayManager {
     }
 
     private fun updateState(newState: State) {
+        val wasExpanded = (currentState == State.EXPANDED)
+        val isExpanding = (newState == State.EXPANDED)
         currentState = newState
 
         mainHandler.post {
@@ -2026,21 +2118,46 @@ object IslandOverlayManager {
                 val capsule = islandCapsule ?: return@post
                 if (!isAttached) return@post
 
-                islandRoot?.isExpandedState = (newState == State.EXPANDED)
+                islandRoot?.isExpandedState = isExpanding
 
                 try {
-                    TransitionManager.beginDelayedTransition(
-                        capsule as ViewGroup,
-                        ChangeBounds().apply {
+                    val transition = TransitionSet().apply {
+                        ordering = TransitionSet.ORDERING_TOGETHER
+                        addTransition(ChangeBounds().apply {
+                            duration = if (isExpanding) 320 else 240
+                            interpolator = if (isExpanding) {
+                                OvershootInterpolator(1.05f)
+                            } else {
+                                AccelerateDecelerateInterpolator()
+                            }
+                        })
+                        addTransition(Fade(Fade.OUT).apply {
+                            duration = 100
+                        })
+                        addTransition(Fade(Fade.IN).apply {
                             duration = 200
-                            interpolator = OvershootInterpolator(0.7f)
-                        }
-                    )
+                            startDelay = 50
+                        })
+                    }
+                    TransitionManager.beginDelayedTransition(capsule as ViewGroup, transition)
                 } catch (e: Exception) {
                     Log.w(TAG, "Transition failed: ${e.message}")
                 }
 
                 applyStateVisibilities(newState)
+
+                if (isExpanding && !wasExpanded) {
+                    expandedContainer?.alpha = 0f
+                    expandedContainer?.scaleX = 0.94f
+                    expandedContainer?.scaleY = 0.94f
+                    expandedContainer?.animate()
+                        ?.alpha(1f)
+                        ?.scaleX(1f)
+                        ?.scaleY(1f)
+                        ?.setDuration(260)
+                        ?.setInterpolator(DecelerateInterpolator())
+                        ?.start()
+                }
 
                 layoutParams?.let { params ->
                     if (newState == State.EXPANDED && prefs.touchOutsideToCollapse) {
@@ -2063,9 +2180,7 @@ object IslandOverlayManager {
 
         try {
             updateSplitPillState()
-            if (state != State.EXPANDED) {
-                applyCustomStyling(context)
-            }
+            applyCustomStyling(context)
             when (state) {
                 State.IDLE -> {
                     compactContainer?.visibility = View.VISIBLE
@@ -2073,19 +2188,19 @@ object IslandOverlayManager {
 
                     compactLeftIcon?.clearColorFilter()
                     compactLeftIcon?.setImageResource(R.drawable.ic_dot)
-                    compactLeftIcon?.visibility = View.VISIBLE
+                    compactLeftIcon?.visibility = View.GONE
                     compactLeftText?.visibility = View.GONE
 
                     centerCutoutSpacer?.visibility = View.VISIBLE
 
-                    compactRightText?.text = "NOTHING"
-                    compactRightText?.setTextColor(Color.WHITE)
-                    compactRightText?.visibility = View.VISIBLE
+                    compactRightText?.text = ""
+                    compactRightText?.visibility = View.GONE
+                    compactRightText?.maxWidth = dpToPx(context, 80)
 
                     compactEqualizer?.isPlaying = false
                     compactEqualizer?.visibility = View.GONE
 
-                    islandCapsule?.minimumWidth = dpToPx(context, prefs.islandWidth)
+                    islandCapsule?.minimumWidth = dpToPx(context, prefs.cutoutSize + 16)
                 }
                 State.MUSIC_COMPACT -> {
                     compactContainer?.visibility = View.VISIBLE
@@ -2094,6 +2209,7 @@ object IslandOverlayManager {
                     compactLeftIcon?.visibility = View.VISIBLE
                     compactLeftText?.visibility = View.GONE
                     centerCutoutSpacer?.visibility = View.VISIBLE
+                    compactRightText?.maxWidth = dpToPx(context, 80)
                     compactRightText?.visibility = View.GONE
 
                     compactEqualizer?.visibility = View.VISIBLE
@@ -2108,6 +2224,7 @@ object IslandOverlayManager {
                     compactLeftIcon?.visibility = View.VISIBLE
                     compactLeftText?.visibility = View.GONE
                     centerCutoutSpacer?.visibility = View.VISIBLE
+                    compactRightText?.maxWidth = dpToPx(context, 80)
                     compactRightText?.visibility = View.GONE
 
                     compactEqualizer?.visibility = View.VISIBLE
@@ -2138,13 +2255,14 @@ object IslandOverlayManager {
                     compactLeftIcon?.visibility = View.VISIBLE
                     compactLeftText?.visibility = View.GONE
                     centerCutoutSpacer?.visibility = View.VISIBLE
+                    compactRightText?.maxWidth = dpToPx(context, 190)
                     compactRightText?.visibility = View.VISIBLE
 
                     // CRITICAL: Strictly stopped and hidden
                     compactEqualizer?.isPlaying = false
                     compactEqualizer?.visibility = View.GONE
 
-                    islandCapsule?.minimumWidth = dpToPx(context, prefs.islandWidth)
+                    islandCapsule?.minimumWidth = dpToPx(context, (prefs.islandWidth + 60).coerceAtLeast(180))
                 }
                 State.CRICKET_COMPACT -> {
                     compactContainer?.visibility = View.VISIBLE
@@ -2178,7 +2296,7 @@ object IslandOverlayManager {
                         callerDisplayName
                     } else {
                         val duration = IslandCallManager.getDurationString()
-                        "$callerDisplayName • $duration"
+                        "$callerDisplayName . $duration"
                     }
 
                     compactRightText?.text = displayText
@@ -2260,7 +2378,7 @@ object IslandOverlayManager {
                     compactLeftText?.visibility = View.GONE
                     centerCutoutSpacer?.visibility = View.VISIBLE
 
-                    compactRightText?.text = if (deviceEventSubtitle.isNotEmpty()) "$deviceEventTitle • $deviceEventSubtitle" else deviceEventTitle
+                    compactRightText?.text = if (deviceEventSubtitle.isNotEmpty()) "$deviceEventTitle . $deviceEventSubtitle" else deviceEventTitle
                     compactRightText?.setTextColor(Color.WHITE)
                     compactRightText?.visibility = View.VISIBLE
                     compactEqualizer?.visibility = View.GONE
@@ -2306,12 +2424,12 @@ object IslandOverlayManager {
 
                         val callApp = IslandCallManager.appName.ifEmpty { "PHONE" }.uppercase()
                         val callStatus = if (IslandCallManager.currentState == IslandCallManager.CallState.INCOMING) "INCOMING CALL" else "ACTIVE CALL"
-                        expandedSourceAppText?.text = "$callApp • $callStatus"
+                        expandedSourceAppText?.text = "$callApp . $callStatus"
                         expandedTitleText?.text = IslandCallManager.callerName.ifEmpty { "Call" }
                         expandedArtistText?.text = if (IslandCallManager.currentState == IslandCallManager.CallState.INCOMING) {
-                            if (IslandCallManager.callerNumber.isNotEmpty()) IslandCallManager.callerNumber else "Incoming Call • Tap Answer"
+                            if (IslandCallManager.callerNumber.isNotEmpty()) IslandCallManager.callerNumber else "Incoming Call . Tap Answer"
                         } else {
-                            "Active Call • ${IslandCallManager.getDurationString()}"
+                            "Active Call . ${IslandCallManager.getDurationString()}"
                         }
 
                         callControlsRow?.visibility = View.VISIBLE
@@ -2339,11 +2457,11 @@ object IslandOverlayManager {
                         }
                         expandedArtwork?.visibility = View.VISIBLE
                         val recApp = recorderAppName.ifEmpty { "RECORDER" }.uppercase()
-                        expandedSourceAppText?.text = "$recApp • RECORDING"
+                        expandedSourceAppText?.text = "$recApp . RECORDING"
                         expandedTitleText?.text = recorderTitle.ifEmpty { "RECORDING" }
                         expandedArtistText?.text = recorderText.ifEmpty { "Audio recording active" }
                         expandedNotificationBody?.visibility = View.VISIBLE
-                        expandedNotificationBody?.text = "Recording in progress • Tap to open"
+                        expandedNotificationBody?.text = "Recording in progress . Tap to open"
                     } else if (isExternalClockActive) {
                         // External Clock / Timer Expanded Card
                         mediaControlsRow?.visibility = View.GONE
@@ -2364,11 +2482,11 @@ object IslandOverlayManager {
                         }
                         expandedArtwork?.visibility = View.VISIBLE
                         val clockApp = externalClockAppName.ifEmpty { "CLOCK" }.uppercase()
-                        expandedSourceAppText?.text = "$clockApp • TIMER"
+                        expandedSourceAppText?.text = "$clockApp . TIMER"
                         expandedTitleText?.text = externalClockTitle
                         expandedArtistText?.text = externalClockText
                         expandedNotificationBody?.visibility = View.VISIBLE
-                        expandedNotificationBody?.text = externalClockText.ifEmpty { "Timer active • Tap to open" }
+                        expandedNotificationBody?.text = externalClockText.ifEmpty { "Timer active . Tap to open" }
                     } else if (NavigationManager.isNavigating) {
                         // 2. Navigation Expanded Card
                         mediaControlsRow?.visibility = View.GONE
@@ -2389,9 +2507,9 @@ object IslandOverlayManager {
                         }
                         expandedArtwork?.visibility = View.VISIBLE
 
-                        expandedSourceAppText?.text = "GOOGLE MAPS • NAVIGATION"
+                        expandedSourceAppText?.text = "GOOGLE MAPS . NAVIGATION"
                         expandedTitleText?.text = NavigationManager.turnInstruction
-                        expandedArtistText?.text = "${NavigationManager.distanceText} • ${NavigationManager.destinationText}"
+                        expandedArtistText?.text = "${NavigationManager.distanceText} . ${NavigationManager.destinationText}"
                     } else if (IslandTimerManager.currentMode != IslandTimerManager.Mode.NONE) {
                         // 3. Timer & Stopwatch Expanded Card
                         mediaControlsRow?.visibility = View.GONE
@@ -2448,7 +2566,7 @@ object IslandOverlayManager {
                             expandedArtwork?.visibility = View.GONE
                         }
                         val notifApp = activeNotificationAppName.ifEmpty { "NOTIFICATION" }.uppercase()
-                        expandedSourceAppText?.text = "$notifApp • NOTIFICATION"
+                        expandedSourceAppText?.text = "$notifApp . NOTIFICATION"
                         expandedTitleText?.text = activeNotificationTitle.ifEmpty { activeNotificationAppName }
                         expandedArtistText?.text = "Tap to open ${activeNotificationAppName.ifEmpty { "App" }}"
                         expandedNotificationBody?.text = if (activeNotificationContent.isNotEmpty()) activeNotificationContent else activeNotificationTitle
@@ -2533,10 +2651,10 @@ object IslandOverlayManager {
                         expandedAppIcon?.setImageResource(R.drawable.ic_bolt)
                         expandedArtwork?.setImageResource(R.drawable.ic_bolt)
                         expandedArtwork?.visibility = View.VISIBLE
-                        expandedSourceAppText?.text = "FAST CHARGING • GLYPH"
+                        expandedSourceAppText?.text = "FAST CHARGING . GLYPH"
                         expandedTitleText?.text = "BATTERY CHARGING"
-                        expandedArtistText?.text = "$currentBatteryPercent% • Connected to Power"
-                        expandedNotificationBody?.text = "$currentBatteryPercent% • Connected to Power"
+                        expandedArtistText?.text = "$currentBatteryPercent% . Connected to Power"
+                        expandedNotificationBody?.text = "$currentBatteryPercent% . Connected to Power"
                     } else if (currentCricketScore.isNotEmpty()) {
                         mediaControlsRow?.visibility = View.GONE
                         expandedNotificationBody?.visibility = View.VISIBLE
@@ -2547,7 +2665,7 @@ object IslandOverlayManager {
                         }
                         expandedArtwork?.visibility = View.VISIBLE
                         val cricketSource = currentCricketAppName.ifEmpty { "CRICKET" }.uppercase()
-        expandedSourceAppText?.text = "$cricketSource • LIVE MATCH"
+        expandedSourceAppText?.text = "$cricketSource . LIVE MATCH"
                         expandedTitleText?.text = currentCricketMatch
                         expandedArtistText?.text = currentCricketScore
                         expandedNotificationBody?.text = "$currentCricketMatch\n$currentCricketScore"
@@ -2559,8 +2677,8 @@ object IslandOverlayManager {
                         expandedArtwork?.visibility = View.VISIBLE
                         expandedSourceAppText?.text = "NOTHING OS 3.0"
                         expandedTitleText?.text = "(NOT) ISLAND"
-                        expandedArtistText?.text = "System active • Tap to collapse"
-                        expandedNotificationBody?.text = "System active • Tap to collapse"
+                        expandedArtistText?.text = "System active . Tap to collapse"
+                        expandedNotificationBody?.text = "System active . Tap to collapse"
                     }
                 }
             }

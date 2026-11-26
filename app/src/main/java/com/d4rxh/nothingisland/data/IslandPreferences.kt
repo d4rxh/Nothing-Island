@@ -107,7 +107,7 @@ class IslandPreferences(context: Context) {
         set(value) = prefs.edit().putInt(KEY_AUTO_HIDE_TIMEOUT_SEC, value).apply()
 
     var longPressAction: Int
-        get() = prefs.getInt(KEY_LONG_PRESS_ACTION, LONG_PRESS_TOGGLE_OR_OPEN)
+        get() = prefs.getInt(KEY_LONG_PRESS_ACTION, LONG_PRESS_EXPAND)
         set(value) = prefs.edit().putInt(KEY_LONG_PRESS_ACTION, value).apply()
 
     companion object {
@@ -115,8 +115,8 @@ class IslandPreferences(context: Context) {
         const val ALIGNMENT_LEFT = 1
         const val ALIGNMENT_RIGHT = 2
 
-        const val LONG_PRESS_TOGGLE_OR_OPEN = 0
-        const val LONG_PRESS_EXPAND = 1
+        const val LONG_PRESS_EXPAND = 0
+        const val LONG_PRESS_TOGGLE_OR_OPEN = 1
 
         private val DEFAULT_BLACKLIST = setOf(
             "com.google.android.youtube",
